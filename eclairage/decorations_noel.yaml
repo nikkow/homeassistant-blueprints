@@ -1,0 +1,174 @@
+blueprint:
+  name: Décorations de Noël selon les horaires et la présence
+  description: >
+    Allume des décorations (sapin, guirlandes) sur une plage horaire de semaine
+    et une plage de week-end, uniquement quand quelqu'un est à la maison. Un
+    départ de la maison les éteint, un retour pendant la plage les rallume.
+
+    Un jour spécial (le 24 décembre par défaut) les allume à heure fixe sans
+    tenir compte de la présence et les laisse allumées jusqu'au lendemain.
+
+    À instancier une fois par groupe de décorations partageant les mêmes
+    horaires.
+  domain: automation
+  input:
+    decorations:
+      name: Décorations
+      description: Interrupteurs ou prises (ou lumières) des décorations.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: switch
+            - domain: light
+    entites_presence:
+      name: Entités de présence
+      description: >
+        Quelqu'un est considéré présent si l'une de ces entités est à « home »
+        (personne, traceur) ou à « on » (capteur, groupe), ou si une zone
+        compte au moins une personne. Par défaut `zone.home`, qui compte les
+        personnes à la maison.
+      default:
+        - zone.home
+      selector:
+        entity:
+          multiple: true
+    debut_semaine:
+      name: Début en semaine
+      default: "17:00:00"
+      selector:
+        time:
+    fin_semaine:
+      name: Fin en semaine
+      description: Une fin inférieure ou égale au début passe minuit.
+      default: "22:00:00"
+      selector:
+        time:
+    debut_weekend:
+      name: Début le week-end
+      description: Samedi et dimanche.
+      default: "09:00:00"
+      selector:
+        time:
+    fin_weekend:
+      name: Fin le week-end
+      description: 00:00 = minuit, fin de la journée.
+      default: "00:00:00"
+      selector:
+        time:
+    jour_special:
+      name: Jour spécial (jour du mois)
+      default: 24
+      selector:
+        number:
+          min: 1
+          max: 31
+          mode: box
+    mois_special:
+      name: Jour spécial (mois)
+      default: 12
+      selector:
+        number:
+          min: 1
+          max: 12
+          mode: box
+    debut_special:
+      name: Allumage le jour spécial
+      description: Sans condition de présence.
+      default: "09:00:00"
+      selector:
+        time:
+    fin_special:
+      name: Extinction le lendemain du jour spécial
+      description: >
+        Heure du lendemain à laquelle les règles habituelles reprennent la
+        main. 00:00 = extinction à minuit le jour spécial.
+      default: "12:00:00"
+      selector:
+        time:
+
+mode: restart
+max_exceeded: silent
+
+triggers:
+  - trigger: time
+    at:
+      - !input debut_semaine
+      - !input fin_semaine
+      - !input debut_weekend
+      - !input fin_weekend
+      - !input debut_special
+      - !input fin_special
+  # `to: ~` : changement d'état seulement, pas les mises à jour d'attributs
+  # (coordonnées GPS d'une personne).
+  - trigger: state
+    entity_id: !input entites_presence
+    to: ~
+  # Rattrapage après un redémarrage ou une modification de l'automatisation.
+  - trigger: homeassistant
+    event: start
+  - trigger: event
+    event_type: automation_reloaded
+
+variables:
+  decorations: !input decorations
+  entites_presence: !input entites_presence
+  debut_semaine: !input debut_semaine
+  fin_semaine: !input fin_semaine
+  debut_weekend: !input debut_weekend
+  fin_weekend: !input fin_weekend
+  jour_special: !input jour_special
+  mois_special: !input mois_special
+  debut_special: !input debut_special
+  fin_special: !input fin_special
+  # L'état voulu est recalculé à chaque déclenchement à partir de l'heure et de
+  # la présence : aucun état à mémoriser, et un déclenchement manqué est
+  # rattrapé au suivant.
+  presence: >-
+    {{ entites_presence | map('states') | select('in', ['home', 'on'])
+       | list | count > 0
+       or entites_presence | select('match', 'zone[.]') | map('states')
+          | map('int', 0) | select('gt', 0) | list | count > 0 }}
+  # Heures comparées en texte « HH:MM:SS ». Une plage dont la fin est
+  # inférieure ou égale au début se termine le lendemain : la plage de la
+  # veille est donc aussi examinée.
+  dans_plage: >-
+    {% set n = now() %}
+    {% set veille = n - timedelta(days=1) %}
+    {% set h = n.strftime('%H:%M:%S') %}
+    {% set p = [debut_weekend, fin_weekend] if n.weekday() >= 5
+               else [debut_semaine, fin_semaine] %}
+    {% set q = [debut_weekend, fin_weekend] if veille.weekday() >= 5
+               else [debut_semaine, fin_semaine] %}
+    {{ (h >= p[0] and (h < p[1] or p[1] <= p[0]))
+       or (q[1] <= q[0] and h < q[1]) }}
+  periode_speciale: >-
+    {% set n = now() %}
+    {% set veille = n - timedelta(days=1) %}
+    {% set h = n.strftime('%H:%M:%S') %}
+    {% set j = jour_special | int %}
+    {% set m = mois_special | int %}
+    {{ (n.month == m and n.day == j and h >= debut_special)
+       or (veille.month == m and veille.day == j and h < fin_special) }}
+  allumer: "{{ periode_speciale or (dans_plage and presence) }}"
+  # Seules les décorations dans l'état inverse sont visées : une prise
+  # indisponible est ignorée au lieu de faire échouer l'appel.
+  a_changer: >-
+    {{ decorations | select('is_state', 'off' if allumer else 'on') | list }}
+
+conditions:
+  - condition: template
+    value_template: "{{ a_changer | count > 0 }}"
+
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ allumer }}"
+    then:
+      - action: homeassistant.turn_on
+        target:
+          entity_id: "{{ a_changer }}"
+    else:
+      - action: homeassistant.turn_off
+        target:
+          entity_id: "{{ a_changer }}"
