@@ -2,6 +2,7 @@
 
 - [Éclairage sur mouvement avec luminosité adaptative](#éclairage-sur-mouvement-avec-luminosité-adaptative) — `eclairage_mouvement.yaml`
 - [Éclairage extérieur sur détection de personne](#éclairage-extérieur-sur-détection-de-personne) — `eclairage_sonnette.yaml`
+- [Décorations de Noël selon les horaires et la présence](#décorations-de-noël-selon-les-horaires-et-la-présence) : `decorations_noel.yaml`
 
 ---
 
@@ -228,3 +229,55 @@ garder une marge pour ne pas couper un cycle prolongé par du passage.
 - Sonnettes sans `binary_sensor` (Google Nest notamment, qui n'expose que des
   événements) : créer un capteur binaire template déclenché par l'événement,
   avec `auto_off`, et le passer en entrée.
+
+---
+
+## Décorations de Noël selon les horaires et la présence
+
+`decorations_noel.yaml` : à instancier **une fois par groupe de décorations**
+partageant les mêmes horaires.
+
+### Fonctionnement
+
+À chaque déclenchement, l'automatisation calcule l'état voulu puis allume ou
+éteint les décorations qui ne sont pas dans cet état :
+
+- **allumées** pendant la plage du jour (semaine : 17:00 → 22:00, samedi et
+  dimanche : 09:00 → minuit par défaut) **si quelqu'un est à la maison** ;
+- **allumées sans condition de présence** le jour spécial (24 décembre par
+  défaut) à partir de 09:00, et jusqu'au lendemain 12:00 ;
+- **éteintes** le reste du temps.
+
+Elle se déclenche aux heures de début et de fin, à chaque changement d'état
+des entités de présence, au démarrage de Home Assistant et au rechargement
+des automatisations. Un départ pendant la plage éteint donc les décorations,
+un retour pendant la plage les rallume. Aucun état n'est mémorisé : un
+déclenchement manqué est rattrapé au suivant.
+
+### Options
+
+| Option | Défaut | Rôle |
+| --- | --- | --- |
+| Décorations | (requis) | Interrupteurs, prises ou lumières. |
+| Entités de présence | `zone.home` | Présent si une entité est à `home` ou `on`, ou si une zone compte au moins une personne. |
+| Début / fin en semaine | 17:00 → 22:00 | Du lundi au vendredi. |
+| Début / fin le week-end | 09:00 → 00:00 | Samedi et dimanche. |
+| Jour spécial | 24 / 12 | Jour du mois et mois. |
+| Allumage le jour spécial | 09:00 | Sans condition de présence. |
+| Extinction le lendemain | 12:00 | Les règles habituelles reprennent ensuite. 00:00 = extinction à minuit le jour spécial. |
+
+Une heure de fin inférieure ou égale à l'heure de début fait passer la plage
+après minuit : 00:00 signifie « jusqu'à minuit ».
+
+### Limites
+
+- Une intervention manuelle tient jusqu'au déclenchement suivant : un sapin
+  éteint à la main pendant la plage est rallumé au prochain changement de
+  présence (une personne qui part alors qu'une autre reste, par exemple), un
+  sapin allumé à la main hors plage est éteint à la prochaine heure de fin ou
+  au prochain changement de présence.
+- Les jours fériés suivent la règle de leur jour de la semaine.
+- Une perte de géolocalisation brève (personne vue absente quelques minutes)
+  éteint puis rallume les décorations : c'est le comportement demandé au
+  départ et au retour.
+- Hors saison, désactiver l'automatisation si la prise sert à autre chose.
