@@ -1,0 +1,241 @@
+blueprint:
+  name: Charge du véhicule électrique en heures creuses
+  description: >
+    Démarre la charge d'une borne OCPP quand les heures creuses commencent (ou
+    quand le véhicule est branché pendant les heures creuses) et l'arrête à la
+    fin de la plage. Un véhicule branché en heures pleines attend le début de
+    la plage.
+
+    Les heures creuses viennent d'une entité (capteur RTE Tempo, planning,
+    interrupteur) ou, à défaut, d'une ou deux plages horaires. Des couleurs
+    Tempo peuvent être exclues, et une entité de forçage permet de charger
+    tout de suite.
+
+    Une charge démarrée à la main n'est pas interrompue avant la fin de la
+    plage suivante.
+
+    À instancier une fois par borne.
+  domain: automation
+  input:
+    borne:
+      name: Borne
+      input:
+        interrupteur_charge:
+          name: Interrupteur de charge
+          description: >
+            Interrupteur qui démarre et arrête la charge, par exemple
+            `switch.<borne>_charge_control` de l'intégration OCPP.
+          selector:
+            entity:
+              filter:
+                - domain: switch
+        statut_connecteur:
+          name: Statut du connecteur
+          description: >
+            Capteur du statut OCPP du connecteur, par exemple
+            `sensor.<borne>_status_connector` (Available, Preparing,
+            Charging…).
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+    plages:
+      name: Heures creuses
+      input:
+        entite_heures_creuses:
+          name: Entité heures creuses
+          description: >
+            Optionnel. Heures creuses quand elle est à « on », par exemple
+            `binary_sensor.rte_tempo_heures_creuses`. Si elle est renseignée,
+            les plages horaires ci-dessous sont ignorées.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+                - domain: input_boolean
+                - domain: schedule
+                - domain: switch
+        debut_plage:
+          name: Début de la plage
+          default: "22:00:00"
+          selector:
+            time:
+        fin_plage:
+          name: Fin de la plage
+          description: Une fin inférieure au début passe minuit.
+          default: "06:00:00"
+          selector:
+            time:
+        debut_plage_2:
+          name: Début de la seconde plage
+          description: Début égal à la fin = seconde plage désactivée.
+          default: "00:00:00"
+          selector:
+            time:
+        fin_plage_2:
+          name: Fin de la seconde plage
+          default: "00:00:00"
+          selector:
+            time:
+    tempo:
+      name: Tempo
+      collapsed: true
+      input:
+        capteur_couleur:
+          name: Capteur de couleur du jour
+          description: >
+            Optionnel. Par exemple `sensor.rte_tempo_couleur_actuelle`, dont
+            l'état vaut « Bleu », « Blanc » ou « Rouge ».
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: sensor
+        couleurs_exclues:
+          name: Couleurs sans charge
+          description: >
+            Aucune charge automatique ces jours-là, heures creuses comprises.
+            Le jour Tempo va de 6 h à 6 h : la nuit qui suit un jour rouge
+            compte comme rouge.
+          default: []
+          selector:
+            select:
+              multiple: true
+              options:
+                - Bleu
+                - Blanc
+                - Rouge
+    options:
+      name: Options
+      collapsed: true
+      input:
+        entites_forcage:
+          name: Entités de forçage
+          description: >
+            Optionnel. Tant que l'une est à « on », la charge est autorisée à
+            toute heure et quelle que soit la couleur (`input_boolean`
+            « Charger maintenant », par exemple).
+          default: []
+          selector:
+            entity:
+              multiple: true
+        arret_fin_plage:
+          name: Arrêter la charge à la fin des heures creuses
+          description: >
+            Désactivé, la charge démarrée en heures creuses continue jusqu'à ce
+            que le véhicule soit plein.
+          default: true
+          selector:
+            boolean:
+
+mode: queued
+max: 5
+max_exceeded: silent
+
+triggers:
+  - trigger: time
+    id: plage
+    at:
+      - !input debut_plage
+      - !input fin_plage
+  - trigger: time
+    id: plage_2
+    at:
+      - !input debut_plage_2
+      - !input fin_plage_2
+  - trigger: state
+    id: entite
+    entity_id: !input entite_heures_creuses
+    to: ~
+  # Branchement du véhicule : la borne quitte « Available ». Les retours
+  # d'indisponibilité ne comptent pas comme un branchement.
+  - trigger: state
+    id: branchement
+    entity_id: !input statut_connecteur
+    from: Available
+    not_to:
+      - Available
+      - Unavailable
+      - Faulted
+      - unavailable
+      - unknown
+  - trigger: state
+    id: forcage
+    entity_id: !input entites_forcage
+    to: ~
+
+variables:
+  interrupteur_charge: !input interrupteur_charge
+  statut_connecteur: !input statut_connecteur
+  entite_heures_creuses: !input entite_heures_creuses
+  debut_plage: !input debut_plage
+  fin_plage: !input fin_plage
+  debut_plage_2: !input debut_plage_2
+  fin_plage_2: !input fin_plage_2
+  capteur_couleur: !input capteur_couleur
+  couleurs_exclues: !input couleurs_exclues
+  entites_forcage: !input entites_forcage
+  arret_fin_plage: !input arret_fin_plage
+  plage_2_active: "{{ debut_plage_2 != fin_plage_2 }}"
+  # Heures comparées en texte « HH:MM:SS ». Une fin inférieure ou égale au
+  # début se termine le lendemain.
+  en_heures_creuses: >-
+    {% if entite_heures_creuses | count > 0 %}
+      {{ entite_heures_creuses | select('is_state', 'on') | list | count > 0 }}
+    {% else %}
+      {% set h = now().strftime('%H:%M:%S') %}
+      {% set p1 = (h >= debut_plage or h < fin_plage) if fin_plage <= debut_plage
+                  else (debut_plage <= h < fin_plage) %}
+      {% set p2 = plage_2_active and ((h >= debut_plage_2 or h < fin_plage_2)
+                  if fin_plage_2 <= debut_plage_2
+                  else (debut_plage_2 <= h < fin_plage_2)) %}
+      {{ p1 or p2 }}
+    {% endif %}
+  couleur_exclue: >-
+    {{ capteur_couleur | map('states') | select('in', couleurs_exclues)
+       | list | count > 0 }}
+  force: "{{ entites_forcage | select('is_state', 'on') | list | count > 0 }}"
+  autorise: "{{ force or (en_heures_creuses and not couleur_exclue) }}"
+  # Véhicule branché : tout statut OCPP autre que libre, réservé ou en panne.
+  branche: >-
+    {{ states(statut_connecteur) not in
+       ['Available', 'Reserved', 'Unavailable', 'Faulted', 'unavailable', 'unknown'] }}
+  en_charge: "{{ is_state(interrupteur_charge, 'on') }}"
+
+conditions:
+  # Les plages horaires ne servent que sans entité heures creuses, et la
+  # seconde plage seulement si elle est active.
+  - condition: template
+    value_template: >-
+      {{ trigger.id not in ['plage', 'plage_2']
+         or (entite_heures_creuses | count == 0
+             and (trigger.id == 'plage' or plage_2_active)) }}
+  - condition: template
+    value_template: "{{ branche }}"
+
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ autorise and not en_charge }}"
+        sequence:
+          - action: switch.turn_on
+            target:
+              entity_id: "{{ interrupteur_charge }}"
+      # Arrêt : au branchement en heures pleines (borne qui démarre seule), à
+      # la fin du forçage, ou à la fin de la plage si l'option est active.
+      # Une charge démarrée à la main ne déclenche rien et n'est donc arrêtée
+      # qu'à la fin de la plage suivante.
+      - conditions:
+          - condition: template
+            value_template: >-
+              {{ not autorise and en_charge
+                 and (trigger.id in ['branchement', 'forcage']
+                      or (arret_fin_plage and not en_heures_creuses)) }}
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: "{{ interrupteur_charge }}"
